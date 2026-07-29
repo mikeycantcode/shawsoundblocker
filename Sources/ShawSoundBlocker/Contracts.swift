@@ -28,10 +28,18 @@ enum Tuning {
     /// Rolling transcript window handed to the classifier.
     static let windowSeconds: TimeInterval = 20
     static let windowMaxWords = 120
-    /// Don't call the model more often than this.
-    static let minCallInterval: TimeInterval = 3
+    /// While muted, only the newest words are classified so the ad that triggered the
+    /// mute cannot keep voting for itself.
+    static let mutedWindowWords = 30
+    /// Floor between model calls, used while ads are actively being seen.
+    static let minCallInterval: TimeInterval = 1.5
+    /// Ceiling once we've backed off. Also the worst-case detection latency for an ad
+    /// the free prefilter doesn't catch, so it stays small on purpose.
+    static let maxCallInterval: TimeInterval = 8
+    /// Consecutive non-ad verdicts before the interval doubles.
+    static let calmVerdictsPerBackoff = 3
     /// Don't call at all unless the transcript actually moved.
-    static let minNewWords = 8
+    static let minNewWords = 5
     /// Consecutive agreeing verdicts required to change state.
     static let votesToMute = 2
     static let votesToUnmute = 2

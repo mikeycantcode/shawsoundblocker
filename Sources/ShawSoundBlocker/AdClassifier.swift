@@ -132,7 +132,7 @@ enum AdPrefilter {
 /// than an error, so a dead network can never wedge the pipeline.
 actor AdClassifier {
     /// Free IDs churn; keep this settable so a delisting is a config change.
-    var model = "google/gemini-3.5-flash-lite"
+    var model = "qwen/qwen3.7-flash"
 
     private(set) var lastError: String?
     private var lastResult: Classification = .unknown
@@ -145,7 +145,8 @@ actor AdClassifier {
         You classify short transcript windows from live audio. Decide whether the \
         CURRENT moment is an advertisement (product pitch, sponsor read, promo, \
         station ID) rather than program content. Transcripts are noisy and may be \
-        fragmentary. Answer only with the JSON schema. If uncertain, isAd=false.
+        fragmentary. If uncertain, isAd=false. Reply with json only, matching: \
+        {"isAd": boolean, "confidence": number 0-1, "reason": short string}
         """
 
     init(session: URLSession = .shared) {
@@ -202,7 +203,8 @@ actor AdClassifier {
         [
             "model": model,
             "temperature": 0,
-            "max_tokens": 40,
+            "max_tokens": 200,
+            "reasoning": ["enabled": false],
             "messages": [
                 ["role": "system", "content": Self.systemPrompt],
                 ["role": "user", "content": window]

@@ -26,6 +26,10 @@ final class Pipeline: ObservableObject {
     private var started = false
     private var lastFinalAt = Date.distantPast
     private var wasMuted = false
+    /// Consecutive non-ad verdicts. Content is the overwhelming majority of any feed,
+    /// so polling it at full rate is almost all wasted spend.
+    private var calmStreak = 0
+    private var lastClassifyAt = Date.distantPast
     private var finalWords: [String] = []
     private var nextTokenID = 0
 
@@ -51,7 +55,7 @@ final class Pipeline: ObservableObject {
 
         Task { await bringUpEngine(engine) }
 
-        tick = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        tick = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.evaluate() }
         }
     }
@@ -88,6 +92,17 @@ final class Pipeline: ObservableObject {
             Self.log.error("engine bring-up FAILED: \(error.localizedDescription, privacy: .public)")
             modelManager.update(.failed(error.localizedDescription))
         }
+    }
+
+    /// Doubles every `calmVerdictsPerBackoff` quiet verdicts, capped. Any ad — from the
+    /// model or the prefilter — snaps it straight back to the floor.
+    private var classifyInterval: TimeInterval {
+        let doublings = Double(calmStreak / Tuning.calmVerdictsPerBackoff)
+        return min(Tuning.minCallInterval * pow(2, doublings), Tuning.maxCallInterval)
+    }
+
+    private func noteVerdict(_ verdict: Classification) {
+        calmStreak = verdict.isAd ? 0 : calmStreak + 1
     }
 
     private func absorb(_ chunk: TranscriptChunk) {
@@ -150,6 +165,7 @@ final class Pipeline: ObservableObject {
         let text = window.text
         if !stale, !text.isEmpty, let hit = AdPrefilter.check(text) {
             window.markRead()
+            calmStreak = 0
             adController.ingest(hit)
             return
         }
@@ -165,12 +181,29 @@ final class Pipeline: ObservableObject {
         guard !window.isEmpty else { return }
 
         guard window.newWordsSinceLastRead >= Tuning.minNewWords else { return }
+        guard Date().timeIntervalSince(lastClassifyAt) >= classifyInterval else { return }
         window.markRead()
+        lastClassifyAt = Date()
+
+        Self.log.notice("classify sending \(text.count) chars: \(text, privacy: .public)")
+        // While muted, judge only the newest speech. The full window still holds the
+        // ad that caused the mute, so classifying it would keep voting "ad" until it
+        // aged out — a long tail of silence after the ad already ended.
+        let payload = isMuted
+            ? text.split(separator: " ").suffix(Tuning.mutedWindowWords).joined(separator: " ")
+            : text
 
         Task { [classifier, weak self] in
-            let verdict = await classifier.classify(window: text)
-            Self.log.notice("verdict isAd=\(verdict.isAd) conf=\(verdict.confidence) reason=\(verdict.reason, privacy: .public)")
-            await MainActor.run { self?.adController.ingest(verdict) }
+            let verdict = await classifier.classify(window: payload)
+            let err = await classifier.lastError
+            Self.log.notice("verdict isAd=\(verdict.isAd) conf=\(verdict.confidence) reason=\(verdict.reason, privacy: .public) err=\(err ?? "none", privacy: .public)")
+            // A throttled or failed call yields .unknown; that is an absence of
+            // evidence, not a vote for "not an ad".
+            guard verdict != .unknown else { return }
+            await MainActor.run {
+                self?.noteVerdict(verdict)
+                self?.adController.ingest(verdict)
+            }
         }
     }
 }
