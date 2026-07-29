@@ -19,11 +19,11 @@ struct TranscriptView: View {
                 }
             }
             .font(.system(size: 11))
-            .frame(maxWidth: .infinity,
-                   idealHeight: lineHeight * CGFloat(lines),
-                   maxHeight: lineHeight * CGFloat(lines),
-                   alignment: .bottomLeading)
-            .clipped()
+            .lineLimit(lines, reservesSpace: true)
+            // Head truncation is the whole trick: overflow is dropped from the start,
+            // so the newest word is always the last thing on screen.
+            .truncationMode(.head)
+            .frame(maxWidth: .infinity, alignment: .bottomLeading)
             .textSelection(.enabled)
 
             caption
