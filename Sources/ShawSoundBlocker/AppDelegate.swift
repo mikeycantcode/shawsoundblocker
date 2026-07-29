@@ -9,8 +9,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.font = .systemFont(ofSize: 15, weight: .semibold)
-            button.title = "S"
+            let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .bold)
+            if let icon = NSImage(systemSymbolName: "s.circle.fill",
+                                  accessibilityDescription: "Shaw Sound Blocker")?
+                .withSymbolConfiguration(config) {
+                icon.isTemplate = true
+                button.image = icon
+            } else {
+                button.font = .systemFont(ofSize: 15, weight: .bold)
+                button.title = "S"
+            }
             button.toolTip = "Shaw Sound Blocker"
             button.target = self
             button.action = #selector(togglePopover)
