@@ -8,7 +8,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Vertical gap between the menu bar and the panel, matching system menus.
     private let panelGap: CGFloat = 6
-    private let panelSize = NSSize(width: 260, height: 128)
+    private let panelSize = NSSize(width: 230, height: 152)
+
+    private let monitor = AudioMonitor()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -36,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A borderless vibrant panel rather than an NSPopover: system menus have no
     /// arrow nook and sit flush under their status item.
     private func buildPanel() {
-        let hosting = NSHostingView(rootView: PopoverView(settings: Settings.shared))
+        let hosting = NSHostingView(rootView: PopoverView(settings: Settings.shared, monitor: monitor))
         hosting.frame = NSRect(origin: .zero, size: panelSize)
 
         let blur = NSVisualEffectView(frame: hosting.frame)
@@ -82,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let y = buttonRect.minY - panelGap - panelSize.height
 
         panel.setFrameOrigin(NSPoint(x: x, y: y))
+        monitor.start()
         panel.orderFrontRegardless()
         panel.makeKey()
         button.isHighlighted = true
@@ -95,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func closePanel() {
         panel.orderOut(nil)
+        monitor.stop()
         statusItem.button?.isHighlighted = false
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)

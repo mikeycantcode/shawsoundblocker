@@ -17,7 +17,9 @@
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>14.4</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Shaw Sound Blocker reads system audio levels to show what is playing.</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
