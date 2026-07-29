@@ -1,0 +1,51 @@
+name: Build DMG
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Build app and DMG
+        env:
+          # Injected into the binary by build.sh. Obfuscated, not secret — see README.
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: ./build.sh
+
+      - name: Verify the key is not greppable in the binary
+        run: |
+          BIN="build/Shaw Sound Blocker.app/Contents/MacOS/ShawSoundBlocker"
+          if strings -a "$BIN" | grep -qE "sk-[a-zA-Z0-9_-]{20,}"; then
+            echo "::error::A key-shaped string is visible in the binary"
+            exit 1
+          fi
+          echo "No key-shaped strings found."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShawSoundBlocker-dmg
+          path: build/ShawSoundBlocker.dmg
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            build/ShawSoundBlocker.dmg \
+            --title "Shaw Sound Blocker ${GITHUB_REF_NAME}" \
+            --notes "Requires macOS 26. Open the DMG, drag to Applications, then right-click → Open on first launch to get past Gatekeeper. Grant System Audio Recording when prompted."
