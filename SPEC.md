@@ -20,10 +20,11 @@ Resampler ──► 16 kHz mono AVAudioPCMBuffer
     ├──► SpectrumAnalyzer ──► DitherChart        (already built)
     │
     ▼
-SpeechTranscriber (on-device, Apple SpeechAnalyzer)
+TranscriptionEngine (Parakeet TDT v3 on the ANE, default)
     │  volatile + finalized text, streaming
+    ├──► TranscriptView  (live text under the chart)
     ▼
-TranscriptWindow — rolling ~20 s of finalized text
+SlidingWindow — rolling ~20 s / ~120 words of finalized text
     │
     ├──► LocalPrefilter   (regex/keyword fast path, 0 ms, 0 cost)
     │
@@ -34,37 +35,81 @@ OpenRouter classifier ──► {isAd: bool, confidence: 0..1, reason: string}
 AdStateMachine (hysteresis) ──► MuteController
 ```
 
-## 1. Speech-to-text: Apple SpeechAnalyzer / SpeechTranscriber
+## 1. Speech-to-text engine
 
-**Chosen.** Built into macOS 26 — the deployment target we already require for
-CoreAudio process taps. Zero dependencies, zero model download, no bundle bloat,
-no license question, and Apple reports it running several times faster than
-Whisper Small on Apple silicon. Fully on-device.
+Two engines behind one `TranscriptionEngine` protocol, chosen in Settings. Anything
+downloaded is fully removable (see §1.3).
 
 ```swift
-let transcriber = SpeechTranscriber(
-    locale: .current,
-    transcriptionOptions: [],
-    reportingOptions: [.volatileResults],
-    attributeOptions: [])
-let analyzer = SpeechAnalyzer(modules: [transcriber])
-// feed AnalyzerInput(buffer:) from the tap's IO block via an AsyncStream
+protocol TranscriptionEngine: AnyObject {
+    var isReady: Bool { get }
+    func start(sampleRate: Double) async throws
+    func feed(_ buffer: AVAudioPCMBuffer)
+    var results: AsyncStream<TranscriptChunk> { get }   // .volatile or .final
+    func stop()
+}
 ```
 
-Notes:
-- `AssetInventory.assetInstallationRequest(supporting:)` must run once to pull the
-  locale asset; surface progress in the panel on first launch.
-- Use **finalized** results for classification; volatile results are for display only.
-- Ads are music-heavy and often overlap speech — expect noisy transcripts. The
-  classifier prompt must tolerate garbage.
+### 1.1 Parakeet TDT 0.6B v3 via FluidAudio — default
 
-### Alternatives considered
+**Recommended.** On the Hugging Face Open ASR Leaderboard it averages **6.34% WER**
+across the eight English benchmarks — better than Whisper large-v3-turbo — from a
+0.6B model, and transcribes thousands of times faster than real time. FluidAudio is a
+pure-Swift SPM package that runs it as CoreML **on the Apple Neural Engine**, so it
+costs almost no CPU and barely touches battery while running continuously in the
+background. v3 covers 25 languages. This is the right default for an always-on
+menu bar app.
 
-| Option | Verdict |
-| --- | --- |
-| **Parakeet v3 via FluidAudio** (Swift, runs on the Neural Engine) | Strongest third-party pick — fast, 25 languages. Adds a SPM dependency and a ~600 MB model download. Use this only if we ever need to support macOS 14–15, which taps already rule out. |
-| **whisper.cpp** | Most portable, widest language coverage, but slower than both above on Apple silicon and needs GGML model management. No advantage here. |
-| **Moonshine** | Tiny and fast for short clips, weaker on long streaming audio. |
+```swift
+.package(url: "https://github.com/FluidInference/FluidAudio", from: "0.5.0")
+```
+
+### 1.2 Whisper large-v3-turbo via whisper.cpp — alternate
+
+Offered as a second engine for the 99-language coverage and because it is the most
+battle-tested option. It is slower on Apple silicon and runs on GPU/CPU rather than
+the ANE, so it is the wrong default for continuous listening — but it is the right
+answer for anyone whose language Parakeet v3 does not cover.
+
+**On the two models you named:** both are good and both are 2024-era, no longer the
+frontier. Whisper **large-v3-turbo** is still the most-deployed multilingual model
+and a completely reasonable pick — it is just beaten on English accuracy, size, and
+speed by Parakeet v3. **Distil-Whisper large-v3.5** keeps ~99% of large-v3 quality at
+~6× the speed but is **English-only**, which buys you nothing over Parakeet here — it
+is strictly dominated for this use case. So: large-v3-turbo as the alternate engine,
+Distil-Whisper not worth shipping.
+
+### 1.3 Model manager
+
+A `ModelManager` owning everything on disk, with UI in the panel.
+
+- **Location:** `~/Library/Application Support/ShawSoundBlocker/Models/<engine>/`.
+  Never inside the app bundle — the DMG stays small and the models survive updates.
+- **Download:** `URLSession` background download with resume data, so a dropped
+  connection doesn't restart a multi-gigabyte pull. SHA-256 verified against a
+  manifest before the model is marked ready.
+- **Loader UI:** the panel shows a determinate progress bar with
+  `downloaded / total` and transfer rate while fetching, then "Loading model…"
+  during the CoreML/GGML load, then the normal chart. Automute is disabled and
+  greyed with an explanation until a model is ready.
+- **Sizes** (approximate, confirm against the manifest at download time):
+  Parakeet TDT 0.6B v3 CoreML ≈ 1.5–2.5 GB · Whisper large-v3-turbo GGUF q5 ≈ 0.6 GB,
+  fp16 ≈ 1.6 GB.
+- **Uninstall:** Settings → Models lists every installed model with its on-disk size
+  and a Remove button; plus a "Remove all downloaded models" action that empties the
+  directory. `./build.sh --clean-models` does the same from the CLI, and the README
+  documents the single path to delete by hand. **No orphaned gigabytes, ever** — this
+  is the price of admission for downloading models at all.
+- Deleting the model currently in use stops the engine and returns the panel to the
+  download state rather than crashing.
+
+### 1.4 Apple SpeechAnalyzer — considered, not chosen
+
+macOS 26 ships `SpeechAnalyzer`/`SpeechTranscriber` on-device with zero download.
+It is the lowest-friction option and worth keeping as a third engine, but it is a
+black box: no WER numbers we can compare, no control over the model, and the locale
+asset system is its own download flow anyway. Parakeet gives measurably better
+accuracy for a download the user has already agreed to.
 
 ## 2. Classifier: OpenRouter
 
@@ -162,21 +207,46 @@ leaves everything else audible. Strictly better; more moving parts.
 If the user changes the volume manually while muted, abandon the stored value and
 treat their setting as the new baseline.
 
-## 6. UI additions to the panel
+## 6. Sliding window
 
+The classifier never sees a growing transcript — it sees a fixed-size window, which
+is what keeps token cost flat regardless of how long the app runs.
+
+- Keep finalized text in a deque of `(timestamp, words)`.
+- Window = last **20 seconds** or **120 words**, whichever is smaller.
+- Advance by ~5 s, so consecutive calls overlap by ~75%. The overlap is what lets the
+  model see an ad boundary rather than a fragment.
+- Skip the call entirely if fewer than **8 new words** have arrived since the last one
+  — silence and music produce no new words, and therefore no spend.
+- Hard cap the serialized window at 600 tokens; truncate from the front.
+
+At 600 input tokens per call this is a fixed ~$0.0002 per call whatever model you pick.
+
+## 7. UI additions to the panel
+
+- **Live transcript under the dither chart** — 3 lines, ~11pt, monospaced digits off,
+  secondary colour. Finalized text at full opacity, the volatile tail at ~50% so you
+  can see it being revised in place. Auto-scrolls, newest at the bottom, selectable
+  for copy. Empty state: "Listening…".
 - Ad state pill above the chart: `Listening` / `Ad — muted` with a mute countdown.
 - Last classification reason, one line, secondary text (why it muted — trust matters).
-- Chart tints red while muted.
+- Chart tints red while muted; the transcript line that triggered the mute stays
+  highlighted.
+- Model row: engine name + "Ready" / progress bar / "Download (1.8 GB)".
 - Settings: API key field, model picker, sensitivity (maps to the confidence
-  threshold), "mute whole system / just the playing app".
+  threshold), "mute whole system / just the playing app", Models list with sizes and
+  Remove buttons.
 
-## 7. Privacy
+Panel grows to roughly 300 × 300 when the transcript is shown; the transcript is
+collapsible back to the compact 230-wide layout.
+
+## 8. Privacy
 
 Transcript text — not audio — leaves the machine, only while Automute is on, only
 in ~20-second windows, only to OpenRouter. This must be stated plainly in the UI, not
 buried. Add a "never send, prefilter only" mode for users who want zero egress.
 
-## 8. Open risks
+## 9. Open risks
 
 1. **Latency.** Transcription lag + debounce + round trip means 2–5 s of ad audio
    plays before muting. The prefilter helps; nothing eliminates it. Ad *end* detection
@@ -184,6 +254,8 @@ buried. Add a "never send, prefilter only" mode for users who want zero egress.
    we already compute to detect the content/ad boundary as a secondary signal.
 2. **Music-only ads** produce no transcript at all and will not be caught.
 3. **TCC permission** for system audio recording is required and is a hard gate.
+   The model download is a second gate — the app is inert until both clear, so the
+   first-run sequence has to be sequenced and explained, not dumped on the user at once.
 4. **Ad-free podcasts read live by the host** are the hardest case — the classifier
    sees a host talking normally. This is exactly what the confidence threshold and
    sensitivity setting are for.
