@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "ShawSoundBlocker",
-    platforms: [.macOS("14.4")],
+    platforms: [.macOS("26.0")],
     targets: [
         .executableTarget(name: "ShawSoundBlocker", path: "Sources/ShawSoundBlocker")
     ]

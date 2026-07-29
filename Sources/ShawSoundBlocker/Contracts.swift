@@ -1,0 +1,42 @@
+import Foundation
+
+// Shared types across the ad-detection pipeline. Changing anything here means
+// changing several files at once — keep it small and stable.
+
+/// Result of one classification round.
+struct Classification: Sendable, Equatable {
+    let isAd: Bool
+    let confidence: Double
+    let reason: String
+
+    static let unknown = Classification(isAd: false, confidence: 0, reason: "")
+}
+
+/// Where the ad state machine currently sits.
+enum AdState: Equatable {
+    case listening
+    case muted(since: Date, reason: String)
+
+    var isMuted: Bool {
+        if case .muted = self { return true }
+        return false
+    }
+}
+
+/// Tunables the user can reach, plus the ones we only tune in code.
+enum Tuning {
+    /// Rolling transcript window handed to the classifier.
+    static let windowSeconds: TimeInterval = 20
+    static let windowMaxWords = 120
+    /// Don't call the model more often than this.
+    static let minCallInterval: TimeInterval = 3
+    /// Don't call at all unless the transcript actually moved.
+    static let minNewWords = 8
+    /// Consecutive agreeing verdicts required to change state.
+    static let votesToMute = 2
+    static let votesToUnmute = 2
+    /// Never stay muted longer than this — fail open.
+    static let maxMuteDuration: TimeInterval = 180
+    /// Never unmute faster than this, to avoid flapping on a pause mid-ad.
+    static let minMuteDuration: TimeInterval = 5
+}

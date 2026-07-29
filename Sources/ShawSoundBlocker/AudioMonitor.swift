@@ -1,3 +1,4 @@
+import AVFoundation
 import Accelerate
 import AppKit
 import AudioToolbox
@@ -26,6 +27,27 @@ final class AudioMonitor: ObservableObject {
     private let analyzer = SpectrumAnalyzer(bandCount: AudioMonitor.bandCount)
     /// Guards `bands` decay when audio stops delivering buffers.
     private var lastBufferAt = Date.distantPast
+
+    /// Converted PCM for the transcription engine. Called on `pcmQueue`.
+    var onPCM: ((AVAudioPCMBuffer) -> Void)?
+
+    private var tapASBD = AudioStreamBasicDescription()
+    private var tapAudioFormat: AVAudioFormat?
+    /// Mono at the tap's rate — the converter's input, after channel averaging.
+    private var monoTapFormat: AVAudioFormat?
+    private var outputFormat: AVAudioFormat?
+    private var converter: AVAudioConverter?
+
+    private let pcmQueue = DispatchQueue(label: "shawsoundblocker.pcm", qos: .userInitiated)
+    private let pcmSignal = DispatchSemaphore(value: 0)
+    /// Preallocated ring written on the IO thread, drained on `pcmQueue`.
+    private var pcmRing: [AVAudioPCMBuffer] = []
+    private var pcmWrite = 0
+    private var pcmRead = 0
+    private var pcmDraining = false
+
+    private static let ringSlots = 8
+    private static let ringFrames: AVAudioFrameCount = 8192
 
     deinit { stop() }
 
@@ -65,6 +87,12 @@ final class AudioMonitor: ObservableObject {
             AudioHardwareDestroyProcessTap(tapID)
             tapID = AudioObjectID(kAudioObjectUnknown)
         }
+
+        if pcmDraining {
+            pcmDraining = false
+            pcmSignal.signal()
+        }
+        converter = nil
 
         isRunning = false
         bands = Array(repeating: 0, count: Self.bandCount)
@@ -106,6 +134,7 @@ final class AudioMonitor: ObservableObject {
 
         let format = try tapFormat()
         analyzer.prepare(sampleRate: format.mSampleRate)
+        preparePCMPath(format)
 
         let status = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, nil) {
             [weak self] _, inputData, _, _, _ in
@@ -127,12 +156,134 @@ final class AudioMonitor: ObservableObject {
         let samples = UnsafeBufferPointer(
             start: data.assumingMemoryBound(to: Float.self), count: count)
 
+        stage(buffers)
+
         guard let result = analyzer.process(samples) else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.lastBufferAt = Date()
             self.bands = result
         }
+    }
+
+    // MARK: - PCM forwarding
+
+    /// Format the transcription engine wants. Safe to call before or after `start()`.
+    func setOutputFormat(_ format: AVAudioFormat) {
+        outputFormat = format
+        rebuildConverter()
+    }
+
+    private func preparePCMPath(_ asbd: AudioStreamBasicDescription) {
+        var asbd = asbd
+        tapASBD = asbd
+        tapAudioFormat = AVAudioFormat(streamDescription: &asbd)
+        monoTapFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                      sampleRate: asbd.mSampleRate,
+                                      channels: 1,
+                                      interleaved: false)
+
+        if let tapAudioFormat {
+            pcmRing = (0..<Self.ringSlots).compactMap {
+                _ in AVAudioPCMBuffer(pcmFormat: tapAudioFormat, frameCapacity: Self.ringFrames)
+            }
+        }
+        pcmWrite = 0
+        pcmRead = 0
+        rebuildConverter()
+        startDraining()
+    }
+
+    private func rebuildConverter() {
+        guard let monoTapFormat, let outputFormat else { return }
+        converter = AVAudioConverter(from: monoTapFormat, to: outputFormat)
+    }
+
+    /// Realtime: copy the tap's buffers into the next free ring slot and wake the
+    /// drain thread. No allocation, no locks — the semaphore signal is the only call out.
+    private func stage(_ buffers: UnsafeMutableAudioBufferListPointer) {
+        guard !pcmRing.isEmpty, tapASBD.mBytesPerFrame > 0 else { return }
+        let slot = pcmRing[pcmWrite % pcmRing.count]
+        let destination = UnsafeMutableAudioBufferListPointer(slot.mutableAudioBufferList)
+        guard destination.count == buffers.count else { return }
+
+        var frames = AVAudioFrameCount(0)
+        for index in 0..<buffers.count {
+            guard let source = buffers[index].mData, let target = destination[index].mData else { return }
+            let bytes = min(Int(buffers[index].mDataByteSize), Int(destination[index].mDataByteSize))
+            target.copyMemory(from: source, byteCount: bytes)
+            destination[index].mDataByteSize = UInt32(bytes)
+            frames = max(frames, AVAudioFrameCount(UInt32(bytes) / tapASBD.mBytesPerFrame))
+        }
+        guard frames > 0 else { return }
+        slot.frameLength = min(frames, slot.frameCapacity)
+
+        pcmWrite &+= 1
+        pcmSignal.signal()
+    }
+
+    private func startDraining() {
+        guard !pcmDraining else { return }
+        pcmDraining = true
+        pcmQueue.async { [weak self] in
+            while true {
+                self?.pcmSignal.wait()
+                guard let self, self.pcmDraining else { return }
+                while self.pcmRead < self.pcmWrite {
+                    // Fell behind: skip to the newest full lap rather than emit stale audio.
+                    if self.pcmWrite - self.pcmRead >= self.pcmRing.count {
+                        self.pcmRead = self.pcmWrite - 1
+                    }
+                    let slot = self.pcmRing[self.pcmRead % self.pcmRing.count]
+                    self.pcmRead &+= 1
+                    self.deliver(slot)
+                }
+            }
+        }
+    }
+
+    /// Downmix to mono, resample to the engine's format, publish.
+    private func deliver(_ tapBuffer: AVAudioPCMBuffer) {
+        guard let onPCM, let converter, let monoTapFormat,
+              let channels = tapBuffer.floatChannelData else { return }
+
+        let frames = Int(tapBuffer.frameLength)
+        guard frames > 0,
+              let mono = AVAudioPCMBuffer(pcmFormat: monoTapFormat,
+                                          frameCapacity: AVAudioFrameCount(frames)),
+              let monoData = mono.floatChannelData?[0] else { return }
+        mono.frameLength = AVAudioFrameCount(frames)
+
+        let channelCount = Int(tapBuffer.format.channelCount)
+        let stride = tapBuffer.stride
+        vDSP_vclr(monoData, 1, vDSP_Length(frames))
+        let interleaved = tapBuffer.format.isInterleaved
+        for channel in 0..<channelCount {
+            let source = interleaved ? channels[0] + channel : channels[channel]
+            vDSP_vadd(monoData, 1, source, vDSP_Stride(stride),
+                      monoData, 1, vDSP_Length(frames))
+        }
+        var scale = 1 / Float(max(channelCount, 1))
+        vDSP_vsmul(monoData, 1, &scale, monoData, 1, vDSP_Length(frames))
+
+        let ratio = converter.outputFormat.sampleRate / converter.inputFormat.sampleRate
+        let capacity = AVAudioFrameCount(Double(frames) * ratio) + 1024
+        guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat,
+                                         frameCapacity: capacity) else { return }
+
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: out, error: &error) { _, outStatus in
+            if supplied {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            outStatus.pointee = .haveData
+            return mono
+        }
+        guard status != .error, out.frameLength > 0, error == nil else { return }
+        onPCM(out)
     }
 
     // MARK: - What's playing

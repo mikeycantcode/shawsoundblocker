@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var panel: NSPanel!
@@ -8,9 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Vertical gap between the menu bar and the panel, matching system menus.
     private let panelGap: CGFloat = 6
-    private let panelSize = NSSize(width: 230, height: 152)
+    private let panelSize = NSSize(width: 280, height: 330)
 
-    private let monitor = AudioMonitor()
+    private let pipeline = Pipeline()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -31,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         buildPanel()
+        pipeline.start()
     }
 
     // MARK: - Panel
@@ -38,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A borderless vibrant panel rather than an NSPopover: system menus have no
     /// arrow nook and sit flush under their status item.
     private func buildPanel() {
-        let hosting = NSHostingView(rootView: PopoverView(settings: Settings.shared, monitor: monitor))
+        let hosting = NSHostingView(rootView: RootView(pipeline: pipeline))
         hosting.frame = NSRect(origin: .zero, size: panelSize)
 
         let blur = NSVisualEffectView(frame: hosting.frame)
@@ -84,7 +86,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let y = buttonRect.minY - panelGap - panelSize.height
 
         panel.setFrameOrigin(NSPoint(x: x, y: y))
-        monitor.start()
         panel.orderFrontRegardless()
         panel.makeKey()
         button.isHighlighted = true
@@ -98,7 +99,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func closePanel() {
         panel.orderOut(nil)
-        monitor.stop()
         statusItem.button?.isHighlighted = false
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
