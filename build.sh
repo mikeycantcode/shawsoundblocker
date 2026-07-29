@@ -87,8 +87,24 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp ".build/apple/Products/Release/$BIN_NAME" "$APP/Contents/MacOS/$BIN_NAME"
 
-echo "==> Signing (ad-hoc)…"
-codesign --force --deep --sign - "$APP"
+# --- Signing ----------------------------------------------------------------
+# Prefer a Developer ID identity so the app runs on other people's Macs. Falls
+# back to ad-hoc, which only Gatekeeper-bypasses via right-click → Open.
+IDENTITY="${SIGNING_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+  | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.*)"/\1/')}"
+
+if [ -n "$IDENTITY" ]; then
+  echo "==> Signing as: $IDENTITY"
+  # Hardened runtime + secure timestamp are both required for notarization.
+  codesign --force --timestamp --options runtime \
+    --entitlements Resources/ShawSoundBlocker.entitlements \
+    --sign "$IDENTITY" "$APP"
+  codesign --verify --strict --verbose=2 "$APP"
+else
+  echo "WARNING: no Developer ID Application identity found — signing ad-hoc."
+  echo "WARNING: the app will be Gatekeeper-blocked on other Macs."
+  codesign --force --deep --sign - "$APP"
+fi
 
 echo "==> Creating DMG…"
 STAGE="$BUILD_DIR/dmg-stage"
@@ -98,5 +114,28 @@ cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 rm -rf "$STAGE"
+
+# --- Notarization -----------------------------------------------------------
+# Signing alone still trips Gatekeeper; the ticket is what silences it. Needs an
+# App Store Connect API key (NOTARY_KEY_P8 path, NOTARY_KEY_ID, NOTARY_ISSUER_ID).
+if [ -n "$IDENTITY" ] && [ -n "${NOTARY_KEY_P8:-}" ] && [ -f "${NOTARY_KEY_P8}" ]; then
+  echo "==> Signing DMG…"
+  codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+
+  echo "==> Notarizing (this takes a few minutes)…"
+  xcrun notarytool submit "$DMG" \
+    --key "$NOTARY_KEY_P8" \
+    --key-id "$NOTARY_KEY_ID" \
+    --issuer "$NOTARY_ISSUER_ID" \
+    --wait
+
+  echo "==> Stapling ticket…"
+  xcrun stapler staple "$DMG"
+  xcrun stapler validate "$DMG"
+  echo "==> Notarized. Opens with a normal double-click."
+else
+  echo "WARNING: skipping notarization (no NOTARY_KEY_P8 set)."
+  echo "WARNING: recipients must right-click → Open on first launch."
+fi
 
 echo "==> Done: $DMG"
