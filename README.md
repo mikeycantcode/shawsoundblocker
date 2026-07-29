@@ -14,7 +14,9 @@ Produces a universal (arm64 + x86_64) app bundle and a distributable disk image:
 - `build/Shaw Sound Blocker.app`
 - `build/ShawSoundBlocker.dmg`
 
-The app is ad-hoc signed. On first launch, right-click → Open to get past Gatekeeper.
+Releases from CI are signed with a Developer ID certificate and notarized by Apple,
+so they open with a normal double-click. Local builds fall back to ad-hoc signing when
+no Developer ID identity is present — those still need right-click → Open.
 
 ### API key
 
@@ -23,6 +25,9 @@ It looks for the key in this order:
 
 1. `$OPENROUTER_API_KEY`
 2. `security find-generic-password -w -s openrouter -a openrouter` (your login keychain)
+
+In CI it comes from the `OPENROUTER_API_KEY` repo secret. The workflow fails the build
+if a key-shaped string ends up greppable in the binary.
 
 If neither is found the build still succeeds and prints a warning — the app ships
 without a key and ad classification stays off.
@@ -64,3 +69,17 @@ Full pipeline is wired: system audio tap → Apple SpeechAnalyzer transcription 
 sliding window → local prefilter → OpenRouter classifier → mute/restore. See SPEC.md.
 
 Requires macOS 26 and System Audio Recording permission on first launch.
+
+## Signing
+
+Release builds need these repo secrets:
+
+| Secret | Source |
+| --- | --- |
+| `MACOS_CERT_P12_BASE64` | Developer ID Application cert + key, exported as `.p12`, base64'd |
+| `MACOS_CERT_PASSWORD` | Password used on that `.p12` |
+| `NOTARY_KEY_P8_BASE64` | App Store Connect API key (`.p8`), base64'd |
+| `NOTARY_KEY_ID` / `NOTARY_ISSUER_ID` | Shown on the App Store Connect Keys page |
+
+The private key and `.p8` live outside this repo in `~/.shawsoundblocker-signing/`.
+Neither is recoverable from Apple if lost — back that folder up.
