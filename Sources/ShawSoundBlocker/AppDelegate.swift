@@ -5,6 +5,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var panel: NSPanel!
+    private var hosting: NSHostingView<RootView>!
     private var eventMonitor: Any?
 
     /// Vertical gap between the menu bar and the panel, matching system menus.
@@ -41,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// arrow nook and sit flush under their status item.
     private func buildPanel() {
         let hosting = NSHostingView(rootView: RootView(pipeline: pipeline))
+        self.hosting = hosting
         hosting.frame = NSRect(origin: .zero, size: panelSize)
 
         let blur = NSVisualEffectView(frame: hosting.frame)
@@ -83,9 +85,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let margin: CGFloat = 8
         x = min(max(x, screen.visibleFrame.minX + margin),
                 screen.visibleFrame.maxX - panelSize.width - margin)
-        let y = buttonRect.minY - panelGap - panelSize.height
 
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
+        // Size to the SwiftUI content so there's no dead band under the last row.
+        hosting.layoutSubtreeIfNeeded()
+        let fitted = hosting.fittingSize
+        if fitted.height > 0 {
+            panel.setContentSize(NSSize(width: panelSize.width, height: ceil(fitted.height)))
+        }
+        let height = panel.frame.height
+        panel.setFrameOrigin(NSPoint(x: x, y: buttonRect.minY - panelGap - height))
         panel.orderFrontRegardless()
         panel.makeKey()
         button.isHighlighted = true

@@ -1,13 +1,18 @@
 import AVFoundation
 import Combine
 import Foundation
+import os
 
 /// Owns the whole tap → transcribe → classify → mute chain and the transcript text
 /// the panel renders. AppDelegate holds one of these and nothing else.
 @MainActor
 final class Pipeline: ObservableObject {
-    @Published private(set) var finalizedText = ""
-    @Published private(set) var volatileText = ""
+    static let log = Logger(subsystem: "com.shaw.shawsoundblocker", category: "pipeline")
+
+    /// Word-level tokens so the view can fade by recency and mark the slice that
+    /// actually gets sent to the classifier.
+    @Published private(set) var tokens: [TranscriptToken] = []
+    @Published private(set) var windowWordCount = 0
 
     let monitor = AudioMonitor()
     let modelManager = ModelManager.shared
@@ -19,6 +24,10 @@ final class Pipeline: ObservableObject {
     private var engine: TranscriptionEngine?
     private var tick: Timer?
     private var started = false
+    private var lastFinalAt = Date.distantPast
+    private var wasMuted = false
+    private var finalWords: [String] = []
+    private var nextTokenID = 0
 
     /// Starts everything. Safe to call repeatedly; only the first call does work.
     func start() {
@@ -57,10 +66,12 @@ final class Pipeline: ObservableObject {
         monitor.onPCM = nil
         monitor.stop()
         window.reset()
-        volatileText = ""
+        finalWords = []
+        tokens = []
     }
 
     private func bringUpEngine(_ engine: TranscriptionEngine) async {
+        Self.log.notice("engine bring-up starting")
         modelManager.update(.preparing("Preparing model…"))
         do {
             try await engine.prepare()
@@ -71,8 +82,10 @@ final class Pipeline: ObservableObject {
             monitor.onPCM = { [weak engine] buffer in
                 engine?.feed(buffer)
             }
+            Self.log.notice("engine ready, inputFormat=\(String(describing: engine.inputFormat))")
             modelManager.update(.ready)
         } catch {
+            Self.log.error("engine bring-up FAILED: \(error.localizedDescription, privacy: .public)")
             modelManager.update(.failed(error.localizedDescription))
         }
     }
@@ -81,31 +94,82 @@ final class Pipeline: ObservableObject {
         guard !chunk.text.isEmpty else { return }
         if chunk.isFinal {
             window.append(chunk)
-            volatileText = ""
-            finalizedText = window.text
+            lastFinalAt = Date()
+            finalWords.append(contentsOf: chunk.text.split(separator: " ").map(String.init))
+            finalWords = Array(finalWords.suffix(Self.maxTokens))
+            rebuildTokens(volatile: [])
         } else {
-            volatileText = chunk.text
+            rebuildTokens(volatile: chunk.text.split(separator: " ").map(String.init))
         }
+    }
+
+    private static let maxTokens = 80
+
+    /// Volatile words are appended live so text appears as it is spoken rather than
+    /// waiting for the engine to finalize a phrase.
+    private func rebuildTokens(volatile: [String]) {
+        let windowWords = Set(window.text.split(separator: " ").suffix(Tuning.windowMaxWords).map(String.init))
+        var built: [TranscriptToken] = []
+        built.reserveCapacity(finalWords.count + volatile.count)
+        for (index, word) in finalWords.enumerated() {
+            built.append(TranscriptToken(id: index,
+                                         text: word,
+                                         inWindow: windowWords.contains(word),
+                                         isVolatile: false))
+        }
+        for (offset, word) in volatile.enumerated() {
+            built.append(TranscriptToken(id: finalWords.count + offset,
+                                         text: word,
+                                         inWindow: true,
+                                         isVolatile: true))
+        }
+        tokens = Array(built.suffix(Self.maxTokens))
+        windowWordCount = window.wordCount
     }
 
     /// One evaluation round: prefilter first (free), remote call only if it can't tell
     /// and the transcript has actually moved.
     private func evaluate() {
         guard Settings.shared.autoMuteEnabled else { return }
-        guard !window.isEmpty else { return }
+
+        // Leaving a mute clears the window: the phrase that caused it is still sitting
+        // there and would immediately re-trigger.
+        let isMuted = adController.state.isMuted
+        if wasMuted, !isMuted {
+            window.reset()
+            finalWords = []
+            rebuildTokens(volatile: [])
+        }
+        wasMuted = isMuted
+
+        // A stale phrase sitting in the window would re-trigger for its full lifetime,
+        // pinning the mute for 20s after the ad actually stopped. Only let the
+        // prefilter speak when the transcript has genuinely moved.
+        let stale = isMuted && window.newWordsSinceLastRead == 0
 
         let text = window.text
-        if let hit = AdPrefilter.check(text) {
+        if !stale, !text.isEmpty, let hit = AdPrefilter.check(text) {
             window.markRead()
             adController.ingest(hit)
             return
         }
+
+        // Silence is the most common way an ad ends — it produces no transcript, so
+        // without this the only escape is the fail-open ceiling minutes later.
+        if Date().timeIntervalSince(lastFinalAt) > Tuning.silenceEndsAd {
+            if adController.state.isMuted {
+                adController.ingest(.init(isAd: false, confidence: 0.6, reason: "Audio went quiet"))
+            }
+            return
+        }
+        guard !window.isEmpty else { return }
 
         guard window.newWordsSinceLastRead >= Tuning.minNewWords else { return }
         window.markRead()
 
         Task { [classifier, weak self] in
             let verdict = await classifier.classify(window: text)
+            Self.log.notice("verdict isAd=\(verdict.isAd) conf=\(verdict.confidence) reason=\(verdict.reason, privacy: .public)")
             await MainActor.run { self?.adController.ingest(verdict) }
         }
     }

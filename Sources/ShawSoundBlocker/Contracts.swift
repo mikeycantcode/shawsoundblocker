@@ -35,8 +35,20 @@ enum Tuning {
     /// Consecutive agreeing verdicts required to change state.
     static let votesToMute = 2
     static let votesToUnmute = 2
+    /// No new finalized words for this long counts as the ad being over. Silence is
+    /// the most common way an ad ends and produces no transcript to classify.
+    static let silenceEndsAd: TimeInterval = 4
     /// Never stay muted longer than this — fail open.
     static let maxMuteDuration: TimeInterval = 180
     /// Never unmute faster than this, to avoid flapping on a pause mid-ad.
     static let minMuteDuration: TimeInterval = 5
+}
+
+/// One word of transcript, tagged with whether it is inside the slice sent to the
+/// classifier and whether the engine may still revise it.
+struct TranscriptToken: Identifiable, Equatable {
+    let id: Int
+    let text: String
+    let inWindow: Bool
+    let isVolatile: Bool
 }

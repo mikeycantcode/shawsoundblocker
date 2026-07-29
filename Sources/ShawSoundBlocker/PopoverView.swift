@@ -7,8 +7,8 @@ struct PopoverView: View {
     @ObservedObject var modelManager: ModelManager
     /// Transcript text is passed in rather than pulled, so whichever object owns it
     /// can change without touching this view.
-    var finalizedText: String = ""
-    var volatileText: String = ""
+    var tokens: [TranscriptToken] = []
+    var windowWordCount = 0
 
     /// Ticks once a second so the mute counter advances.
     @State private var now = Date()
@@ -28,7 +28,7 @@ struct PopoverView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Text("Automute")
                     .font(.system(size: 13, weight: .semibold))
@@ -41,8 +41,8 @@ struct PopoverView: View {
 
             statePill
 
-            DitherChart(bands: monitor.bands)
-                .frame(height: 56)
+            DitherChart(bands: monitor.bands, rows: 6)
+                .frame(height: 34)
                 .colorMultiply(isMuted ? Color(red: 1, green: 0.42, blue: 0.38) : .white)
                 .animation(.easeInOut(duration: 0.2), value: isMuted)
 
@@ -54,7 +54,7 @@ struct PopoverView: View {
                     .truncationMode(.tail)
             }
 
-            TranscriptView(finalizedText: finalizedText, volatileText: volatileText)
+            TranscriptView(tokens: tokens, windowWordCount: windowWordCount)
 
             Text(nowPlaying)
                 .font(.system(size: 11))
@@ -78,7 +78,7 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(10)
+        .padding(9)
         .frame(width: 260)
         .onReceive(clock) { now = $0 }
     }

@@ -1,50 +1,56 @@
 import SwiftUI
 
-/// Three lines of live transcript. Finalized text is stable; the volatile tail is
-/// dimmed so you can watch it get revised in place.
+/// Live transcript. Recent words are bright and fade toward the past; a caption marks
+/// how much of it is currently inside the slice sent to the classifier.
 struct TranscriptView: View {
-    var finalizedText: String
-    var volatileText: String
+    var tokens: [TranscriptToken]
+    var windowWordCount: Int
 
-    private var isEmpty: Bool {
-        finalizedText.isEmpty && volatileText.isEmpty
-    }
-
-    private var line: Text {
-        Text(finalizedText)
-            + Text(finalizedText.isEmpty || volatileText.isEmpty ? "" : " ")
-            + Text(volatileText).foregroundStyle(.secondary.opacity(0.5))
-    }
+    private let lines = 3
+    private let lineHeight: CGFloat = 14
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-                Group {
-                    if isEmpty {
-                        Text("Listening…")
-                            .foregroundStyle(.tertiary)
-                    } else {
-                        line
-                    }
+        VStack(alignment: .leading, spacing: 3) {
+            Group {
+                if tokens.isEmpty {
+                    Text("Listening…").foregroundStyle(.tertiary)
+                } else {
+                    text
                 }
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .id(Self.bottomID)
             }
-            .frame(height: 42, alignment: .bottom)
-            .scrollIndicators(.never)
-            .onChange(of: finalizedText) { _, _ in scrollToBottom(proxy) }
-            .onChange(of: volatileText) { _, _ in scrollToBottom(proxy) }
-            .onAppear { scrollToBottom(proxy) }
+            .font(.system(size: 11))
+            .frame(maxWidth: .infinity,
+                   idealHeight: lineHeight * CGFloat(lines),
+                   maxHeight: lineHeight * CGFloat(lines),
+                   alignment: .bottomLeading)
+            .clipped()
+            .textSelection(.enabled)
+
+            caption
         }
     }
 
-    private static let bottomID = "transcript.bottom"
+    /// One run per word so opacity can ramp across the line — newest is full white.
+    private var text: Text {
+        let total = max(tokens.count - 1, 1)
+        return tokens.enumerated().reduce(Text("")) { partial, pair in
+            let (index, token) = pair
+            let recency = Double(index) / Double(total)
+            let opacity = 0.28 + 0.72 * pow(recency, 1.8)
+            return partial + Text(token.text + " ")
+                .foregroundColor(.primary.opacity(token.isVolatile ? opacity * 0.7 : opacity))
+        }
+    }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+    private var caption: some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Color.accentColor.opacity(0.85))
+                .frame(width: 2, height: 8)
+            Text("\(windowWordCount) words in classifier window")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+        }
+        .opacity(windowWordCount > 0 ? 1 : 0)
     }
 }

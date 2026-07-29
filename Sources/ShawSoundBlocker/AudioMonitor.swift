@@ -4,6 +4,7 @@ import AppKit
 import AudioToolbox
 import CoreAudio
 import Foundation
+import os
 
 /// Taps the system audio output and publishes band levels plus the names of the
 /// apps currently making sound.
@@ -64,6 +65,7 @@ final class AudioMonitor: ObservableObject {
             }
             refreshSources()
         } catch {
+            Logger(subsystem: "com.shaw.shawsoundblocker", category: "audio").error("tap FAILED: \(String(describing: error), privacy: .public)")
             failure = (error as? MonitorError)?.description ?? error.localizedDescription
             stop()
         }
@@ -204,6 +206,9 @@ final class AudioMonitor: ObservableObject {
     private func stage(_ buffers: UnsafeMutableAudioBufferListPointer) {
         guard !pcmRing.isEmpty, tapASBD.mBytesPerFrame > 0 else { return }
         let slot = pcmRing[pcmWrite % pcmRing.count]
+        // mDataByteSize tracks frameLength, not capacity — a zero-length buffer reports
+        // zero space and silently swallows the copy. Open it to full capacity first.
+        slot.frameLength = slot.frameCapacity
         let destination = UnsafeMutableAudioBufferListPointer(slot.mutableAudioBufferList)
         guard destination.count == buffers.count else { return }
 
@@ -244,8 +249,10 @@ final class AudioMonitor: ObservableObject {
 
     /// Downmix to mono, resample to the engine's format, publish.
     private func deliver(_ tapBuffer: AVAudioPCMBuffer) {
-        guard let onPCM, let converter, let monoTapFormat,
-              let channels = tapBuffer.floatChannelData else { return }
+        guard let onPCM else { return }
+        guard let converter else { return }
+        guard let monoTapFormat else { return }
+        guard let channels = tapBuffer.floatChannelData else { return }
 
         let frames = Int(tapBuffer.frameLength)
         guard frames > 0,

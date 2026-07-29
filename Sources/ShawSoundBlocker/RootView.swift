@@ -10,7 +10,7 @@ struct RootView: View {
                     monitor: pipeline.monitor,
                     adController: pipeline.adController,
                     modelManager: pipeline.modelManager,
-                    finalizedText: pipeline.finalizedText,
-                    volatileText: pipeline.volatileText)
+                    tokens: pipeline.tokens,
+                    windowWordCount: pipeline.windowWordCount)
     }
 }

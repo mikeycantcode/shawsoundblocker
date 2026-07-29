@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 
 /// The ad state machine (SPEC §4). Hysteresis in, mute decisions out.
 ///
@@ -81,6 +82,7 @@ final class AdController: ObservableObject {
 
     private func enterMuted(reason: String) {
         mute.mute()
+        Logger(subsystem: "com.shaw.shawsoundblocker", category: "ad").notice("MUTE: \(reason, privacy: .public) muted=\(self.mute.isMuted)")
         state = .muted(since: Date(), reason: reason)
         lastReason = reason
         resetVotes()
@@ -98,6 +100,7 @@ final class AdController: ObservableObject {
         ceiling?.invalidate()
         ceiling = nil
         mute.restore()
+        Logger(subsystem: "com.shaw.shawsoundblocker", category: "ad").notice("UNMUTE")
         state = .listening
         lastReason = reason
         resetVotes()
