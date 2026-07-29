@@ -11,6 +11,11 @@ permissions:
 jobs:
   build:
     runs-on: macos-latest
+    # The secrets context is not available in step-level `if`, so surface the ones
+    # steps need to branch on as env.
+    env:
+      HAS_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+      HAS_NOTARY: ${{ secrets.NOTARY_KEY_P8_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -21,7 +26,7 @@ jobs:
           swift --version
 
       - name: Import Developer ID certificate
-        if: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+        if: env.HAS_CERT == 'true'
         env:
           CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -45,7 +50,7 @@ jobs:
           security find-identity -v -p codesigning "$KEYCHAIN"
 
       - name: Write notarization key
-        if: ${{ secrets.NOTARY_KEY_P8_BASE64 != '' }}
+        if: env.HAS_NOTARY == 'true'
         env:
           NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
         run: |
